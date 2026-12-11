@@ -208,6 +208,7 @@ classdef FrameCanvas < handle
             [i1, w1, o1, e1] = c.strokeSamples(tailC, tailR, tipC, tipR, id, r, rc);
             [i2, w2, o2, e2] = c.strokeSamples([b1C; b2C], [b1R; b2R], [tipC; tipC], [tipR; tipR], [id; id], r, rc);
             idx = [i1; i2];  wt = [w1; w2];
+            if isempty(idx), return; end               %every arrow is off screen
 
             %add up the samples landing in each pixel
             [idx, ord] = sort(idx);
@@ -248,6 +249,7 @@ classdef FrameCanvas < handle
             if isempty(seg), return; end
             r = widthPx/2;
             [idx, wt] = c.strokeSamples(col(seg), row(seg), col(seg+1), row(seg+1), seg, r, r);
+            if isempty(idx), return; end
             [u, ~, g] = unique(idx);
             cov = accumarray(g, wt);
             [H, W, ~] = size(c.Frame);
@@ -294,28 +296,67 @@ classdef FrameCanvas < handle
             %strokes meeting at the tip make a point, not a knob. Each sample
             %carries the pixel area it stands for; edge = sample lies outside the
             %core half-width rc
+            %strokes are first trimmed to the frame: every stroke gets as many
+            %samples as the longest one, so one huge arrow (a force spike) would
+            %otherwise ask for tens of GB of samples that all land off screen
+            [AC, AR, BC, BR, inView] = c.clipToFrame(AC, AR, BC, BR, r + 2);
+            arrowId = arrowId(inView);
+            if isempty(AC)
+                idx = zeros(0, 1);  wt = zeros(0, 1);  owner = zeros(0, 1);  edge = false(0, 1);
+                return
+            end
             sl = max(hypot(BC - AC, BR - AR), 1e-9);              %stroke lengths
             tC = (BC - AC)./sl;   tR = (BR - AR)./sl;             %along
             nC = -tR;             nR = tC;                        %across
-            K = ceil(2*(max(sl) + 2*r)) + 1;                      %samples along
-            s01 = reshape(linspace(0, 1, K), K, 1);
-            w = reshape((-r + 0.25):0.5:(r - 0.25), 1, []);       %samples across
-            if isempty(w), w = 0; end
+            Ki = ceil(2*(sl + 2*r)) + 1;                          %samples along each stroke,
+            K = max(Ki);                                          %~0.5 px apart on every stroke
+            s = (0:K-1)';                                         %(a short stroke sampled as
+            w = reshape((-r + 0.25):0.5:(r - 0.25), 1, []);       %finely as the longest one
+            if isempty(w), w = 0; end                             %would show a dashed beat)
             m = numel(sl);
             pg = @(v) reshape(v, 1, 1, m);
             sl3 = pg(sl + r);
-            along = s01.*sl3 - r;                                 %K x 1 x m
+            step = sl3./pg(Ki - 1);                               %sample spacing [px]
+            along = s.*step - r;                                  %K x 1 x m
             PR = round(pg(AR) + along.*pg(tR) + w.*pg(nR));       %K x nw x m
             PC = round(pg(AC) + along.*pg(tC) + w.*pg(nC));
-            keep = PR >= c.Rows(1) & PR <= c.Rows(end) & PC >= c.Cols(1) & PC <= c.Cols(end);
+            keep = PR >= c.Rows(1) & PR <= c.Rows(end) & PC >= c.Cols(1) & PC <= c.Cols(end) ...
+                   & s <= pg(Ki - 1);                             %past a stroke's own end
             H = size(c.Frame, 1);
             idx = PR(keep) + (PC(keep) - 1)*H;
-            wt = repmat(sl3/(K - 1)*0.5, K, numel(w));            %area of each sample [px^2]
+            wt = repmat(step*0.5, K, numel(w));                   %area of each sample [px^2]
             wt = wt(keep);
             owner = repmat(pg(arrowId), K, numel(w));
             owner = owner(keep);
             edge = repmat(abs(w) > rc, K, 1, m);
             edge = edge(keep);
+        end
+
+        function [AC, AR, BC, BR, inView] = clipToFrame(c, AC, AR, BC, BR, margin)
+            %trim segments A->B to the frame's drawing area plus margin px
+            %(Liang-Barsky); inView = segments with any part left inside
+            AC = AC(:);  AR = AR(:);  BC = BC(:);  BR = BR(:);
+            dC = BC - AC;  dR = BR - AR;
+            p = [-dC, dC, -dR, dR];
+            q = [AC - (c.Cols(1) - margin), (c.Cols(end) + margin) - AC, ...
+                 AR - (c.Rows(1) - margin), (c.Rows(end) + margin) - AR];
+            t0 = zeros(size(AC));  t1 = ones(size(AC));
+            inView = true(size(AC));
+            for k = 1:4
+                par = p(:, k) == 0;
+                inView(par & q(:, k) < 0) = false;          %parallel to this edge and outside it
+                t = q(:, k)./p(:, k);
+                enter = ~par & p(:, k) < 0;
+                leave = ~par & p(:, k) > 0;
+                t0(enter) = max(t0(enter), t(enter));
+                t1(leave) = min(t1(leave), t(leave));
+            end
+            inView = inView & t0 <= t1;
+            t0 = t0(inView);  t1 = t1(inView);
+            dC = dC(inView);  dR = dR(inView);
+            aC = AC(inView);  aR = AR(inView);
+            AC = aC + t0.*dC;  AR = aR + t0.*dR;
+            BC = aC + t1.*dC;  BR = aR + t1.*dR;
         end
 
         function blendPixels(c, idx, a, rgb, HW)
