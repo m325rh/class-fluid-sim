@@ -109,6 +109,15 @@ but costs about 3x the compute.
 - **Videos:** 600 frames (30 s at 20 fps). At least ~9 s of each video is steady flow (the
   averaging window), and 15-17 s for the shedding cases.
 
+## Saving and time limits
+
+- Each test is its own Slurm task, so its videos and `results.mat` are saved the moment it finishes, whatever the other tests are doing.
+- If a test is still simulating 45 min before its time limit, it stops, prints its results marked
+  **stopped early** (averaged over the last part it reached) and renders the videos from what it
+  simulated, so a slow run still leaves output. `collectResults` flags these runs.
+- Every 30 min a run writes `checkpoint.mat` (drag, lift and inflow history so far), so even a crash
+  leaves data behind.
+
 ## If something goes wrong
 
 - **`matlab: command not found`** in a log: find the module name with `module avail matlab` and

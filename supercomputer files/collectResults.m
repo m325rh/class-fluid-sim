@@ -37,6 +37,7 @@ function S = collectResults(folder)
         r.St = o.St;
         r.steady = o.steady;
         r.blewUp = o.blewUp;
+        r.stoppedEarly = isfield(o, 'stoppedEarly') && o.stoppedEarly;
         r.hours = o.wallSeconds/3600;
         r.speedOK = abs(o.speed/e.U - 1) < 0.05;
         if contains(e.regime, "borderline")
@@ -93,4 +94,5 @@ function s = checkText(r)
     ok = [r.speedOK, r.wakeOK, r.CdOK, r.StOK];
     if all(ok), s = 'all OK'; else, s = char("check " + strjoin(names(~ok), ", ")); end
     if ~r.steady, s = [s ' (not steady)']; end
+    if r.stoppedEarly, s = [s ' (STOPPED EARLY: time limit)']; end
 end

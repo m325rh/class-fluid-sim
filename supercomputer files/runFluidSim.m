@@ -68,6 +68,10 @@ function [out, hist] = runFluidSim(opts)
         opts.Render (1,1) logical = true
         opts.OutFolder string = ""              %default: ./results/<Name>
         opts.ProgressEvery (1,1) double = 60    %[s of wall time] between progress lines
+        %safety on the cluster: stop stepping at this time (POSIX seconds, from runCase /
+        %the sbatch time limit) and still save results and render what was simulated
+        opts.Deadline (1,1) double = Inf
+        opts.CheckpointEvery (1,1) double = 1800   %[s of wall time] save checkpoint.mat (history so far)
     end
 
     here = fileparts(mfilename('fullpath'));
@@ -185,6 +189,9 @@ function [out, hist] = runFluidSim(opts)
     uinS = NaN(1, nSteps);
     lastStep = 0;
     blewUp = false;
+    stoppedEarly = false;
+    stopAfter = opts.Deadline - posixtime(datetime('now'));   %[s of wall time] from now
+    tCheck = 0;
     fluidCells = ~solid & ~(P_set ~= 0);       %divergence check: fluid only, not the fixed-pressure columns
     fluidDiv = zeros(1, nFrames);
     t0 = tic;
@@ -270,6 +277,19 @@ function [out, hist] = runFluidSim(opts)
             break
         end
 
+        if toc(t0) > stopAfter
+            fprintf(2, ['  step %d (t = %.4g s): stopping early, close to the job''s time limit; ' ...
+                        'saving results and rendering what was simulated\n'], step, step*dt);
+            stoppedEarly = true;
+            break
+        end
+        if toc(t0) - tCheck > opts.CheckpointEvery
+            tCheck = toc(t0);
+            checkpoint = struct('step', step, 't', tStep(1:step), 'drag', dragS(1:step), ...
+                                'lift', liftS(1:step), 'inflow', uinS(1:step));
+            save(fullfile(outFolder, 'checkpoint.mat'), 'checkpoint', 'opts');
+        end
+
         if toc(t0) - tLast > opts.ProgressEvery || step == nSteps
             tLast = toc(t0);
             fprintf('  step %6d/%d  t = %8.4g s  inflow %.4g m/s  drag %.4g N/m  (%.0f s elapsed, ~%.0f s left)\n', ...
@@ -295,6 +315,7 @@ function [out, hist] = runFluidSim(opts)
     out.dt = dt;
     out.steps = lastStep;
     out.blewUp = blewUp;
+    out.stoppedEarly = stoppedEarly;
     out.wallSeconds = wall;
 
     win = (1:nSteps) <= lastStep & tStep >= avgFrom;
@@ -325,7 +346,12 @@ function [out, hist] = runFluidSim(opts)
     out.deltaP = dPend;
     out.dragMomentum = dPend*ytiles*width;      %pressure push on the fluid = drag, if steady
     out.maxDivNorm = max([fluidDiv(hist.t >= out.avgFrom) 0])*width/max(out.speed, eps);
-    out.cflMax = max(abs(hist.U(:)))*dt/width;
+    onFluid = getU_edges(zeros(size(U)), solid) == 0;   %leave out the block's faces (ghost values)
+    out.cflMax = 0;
+    for k = 1:size(hist.U, 4)
+        Uk = hist.U(:,:,:,k);
+        out.cflMax = max(out.cflMax, max(abs(Uk(onFluid)))*dt/width);
+    end
 
     fprintf('\n---- results: %s (%s), averaged over t = %.4g to %.4g s ----\n', ...
             opts.Name, opts.Fluid, out.avgFrom, out.avgTo);
@@ -347,6 +373,10 @@ function [out, hist] = runFluidSim(opts)
             out.dragMomentum, out.entranceLoss);
     fprintf('  max CFL %.2f, max |div u|*dx/U in fluid %.2g, wall time %.0f s\n', out.cflMax, out.maxDivNorm, wall);
     if blewUp, fprintf(2, '  WARNING: the run blew up; results are from before it did\n'); end
+    if stoppedEarly
+        fprintf(2, '  WARNING: stopped early at step %d of %d (time limit); averaged over t = %.4g to %.4g s\n', ...
+                lastStep, nSteps, out.avgFrom, out.avgTo);
+    end
 
     series.t = tStep(1:lastStep);
     series.drag = dragS(1:lastStep);

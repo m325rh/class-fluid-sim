@@ -37,6 +37,14 @@ function out = runCase(id, mode)
         avgFrom = r.AvgFrom;
     end
 
+    %stop in time to save and render before Slurm's time limit (set by run_tests.sbatch)
+    deadline = str2double(getenv('SIM_DEADLINE'));
+    if ~isfinite(deadline), deadline = Inf; end
+    if isfinite(deadline)
+        fprintf('will stop stepping at %s if not done (time limit minus 45 min)\n', ...
+                string(datetime(deadline, 'ConvertFrom', 'posixtime', 'TimeZone', 'local')));
+    end
+
     out = runFluidSim( ...
         Name=r.name, Fluid=r.fluid, Width=r.Width, Xtiles=r.Xtiles, Ytiles=r.Ytiles, ...
         BlockX=r.BlockX, BlockY=r.BlockY, BlockLength=r.BlockLength, BlockHeight=r.BlockHeight, ...
@@ -44,7 +52,7 @@ function out = runCase(id, mode)
         SaveEvery=max(1, round(f*r.SaveEvery)), MaxIters=r.MaxIters, Tol=r.Tol, ...
         U0=r.U0, TargetSpeed=r.TargetSpeed, ControlUntil=ctrlUntil, ...
         ControlTime=r.ControlTime, AvgFrom=avgFrom, ...
-        OutFolder=fullfile(here, folder, r.name));
+        OutFolder=fullfile(here, folder, r.name), Deadline=deadline);
 
     fprintf('\nexpected (EXPECTED.md): %s, Cd %.2g-%.2g', r.regime, r.CdLo, r.CdHi);
     if ~isnan(r.StLo), fprintf(', St %.2f-%.2f', r.StLo, r.StHi); end
