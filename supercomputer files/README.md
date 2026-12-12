@@ -129,3 +129,34 @@ but costs about 3x the compute.
   `sbatch --array=<id> --time=2-00:00:00 run_tests.sbatch` (after `mkdir -p logs`).
 - **The results say "not steady"**: that test needs a longer run. Raise its row's run length in
   `makeTests.m` (the `Ts` values).
+
+## Circles and airfoils (second batch, air only)
+
+15 tests in `shape_tests.csv` (expected values in `SHAPES_EXPECTED.md`):
+- **C01-C06 circles** at Re 2, 30, 100, 200, 1000, 5000: one per regime of the vortex-shedding
+  figure (unseparated, fixed vortex pair, laminar street, transition, "turbulent" street).
+- **F01-F09 airfoils** at Re 1000 (on the chord): NACA 0012 at 0, 4, 8, 12, 20 degrees and NACA 4412
+  (cambered) at 0, 4, 8, 12 degrees.
+
+| file | what it does |
+|---|---|
+| `shapeMask.m` | Circle or NACA 4-digit airfoil as a solid mask. Thickens anything only 1 cell thick along a row or column (the trailing edge) to 2 cells, which `enforce_internal_U` needs. |
+| `makeShapeTests.m` | Writes `shape_tests.csv` and `SHAPES_EXPECTED.md`. |
+| `runShapeCase.m` | `runShapeCase(id)` runs one test (like `runCase`). Saves to `results_shapes/<test>/`. |
+| `run_shapes.sbatch`, `submit_shapes.sh` | The Slurm array and its submit script. The time limit ends 15 min before the maintenance (`MAINT`, default 2026-12-13 17:00). |
+
+Each test also saves `vorticity.avi` (red = counter-clockwise, blue = clockwise) and
+`streamlines.png` / `streamlines_zoom.png`: these show the regimes best.
+
+On Unity:
+```bash
+cd /work/pi_super_olin_edu/rhaddad/class-fluid-sim && git pull
+cd "supercomputer files"
+./submit_shapes.sh quick                 # optional 20 min check: C03 and F04 at 2%
+./submit_shapes.sh                       # all 15
+squeue -u $USER
+tail -3 logs/fluid-shapes_<jobid>_<id>.out
+matlab -batch "collectResults('results_shapes')"
+```
+If the maintenance moves: `MAINT="2026-12-20 08:00" ./submit_shapes.sh`.
+Download on the Mac: `./download_results.sh results_shapes`.

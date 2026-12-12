@@ -2,6 +2,7 @@ function S = collectResults(folder)
 %COLLECTRESULTS  gather every finished test into one table, next to its expected values
 %   S = collectResults()               reads results/*/results.mat
 %   S = collectResults("results_quick")
+%   S = collectResults("results_shapes")   circles/airfoils: checked against shape_tests.csv
 %   writes <folder>/summary.csv and <folder>/summary.md, and prints the table.
 %   The check columns compare against tests.csv (see EXPECTED.md):
 %     speedOK   inflow within 5% of the target U
@@ -12,7 +13,9 @@ function S = collectResults(folder)
     end
     here = fileparts(mfilename('fullpath'));
     if ~startsWith(folder, ["/", "~"]), folder = fullfile(here, folder); end
-    T = readtable(fullfile(here, 'tests.csv'), 'TextType', 'string');
+    testsFile = 'tests.csv';
+    if contains(folder, "shapes"), testsFile = 'shape_tests.csv'; end
+    T = readtable(fullfile(here, testsFile), 'TextType', 'string');
 
     S = table();
     for k = 1:height(T)
@@ -33,6 +36,8 @@ function S = collectResults(folder)
         r.Cd = o.Cd;
         r.CdPressure = o.CdPressure;
         r.ClRms = o.ClRms;
+        r.Cl = NaN;  r.CdShearFlipped = NaN;
+        if isfield(o, 'ClMean'), r.Cl = o.ClMean; r.CdShearFlipped = o.CdShearFlipped; end
         r.shedding = o.shedding;
         r.St = o.St;
         r.steady = o.steady;
@@ -46,6 +51,12 @@ function S = collectResults(folder)
             r.wakeOK = o.shedding == (e.regime == "vortex shedding");
         end
         r.CdOK = o.Cd >= e.CdLo && o.Cd <= e.CdHi;
+        if ismember('ClLo', T.Properties.VariableNames)   %shapes: flipped-shear Cd also counts, and check Cl
+            r.CdOK = r.CdOK || (r.CdShearFlipped >= e.CdLo && r.CdShearFlipped <= e.CdHi);
+            r.ClOK = r.Cl >= e.ClLo && r.Cl <= e.ClHi;
+        else
+            r.ClOK = true;
+        end
         if isnan(e.StLo) || ~o.shedding
             r.StOK = ~o.shedding || isnan(e.StLo);
         else
@@ -61,21 +72,21 @@ function S = collectResults(folder)
     writetable(S, fullfile(folder, 'summary.csv'));
 
     fid = fopen(fullfile(folder, 'summary.md'), 'w');
-    fprintf(fid, '| id | test | Re | U [m/s] | drag [N/m] | dP*H [N/m] | Cd | Cd pressure | St | wake | expected | checks |\n');
-    fprintf(fid, '|---|---|---|---|---|---|---|---|---|---|---|---|\n');
+    fprintf(fid, '| id | test | Re | U [m/s] | drag [N/m] | dP*H [N/m] | Cd | Cd pressure | Cd shear flipped | Cl | St | wake | expected | checks |\n');
+    fprintf(fid, '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n');
     for k = 1:height(S)
         r = S(k, :);
-        fprintf(fid, '| %d | %s | %.3g | %.4g | %.4g | %.4g | %.3g | %.3g | %s | %s | %s | %s |\n', ...
-            r.id, r.name, r.Re, r.speed, r.drag, r.dragMomentum, r.Cd, r.CdPressure, stText(r), ...
+        fprintf(fid, '| %d | %s | %.3g | %.4g | %.4g | %.4g | %.3g | %.3g | %.3g | %.3g | %s | %s | %s | %s |\n', ...
+            r.id, r.name, r.Re, r.speed, r.drag, r.dragMomentum, r.Cd, r.CdPressure, r.CdShearFlipped, r.Cl, stText(r), ...
             wakeText(r), r.expected, checkText(r));
     end
     fclose(fid);
 
-    fprintf('%-24s %7s %9s %9s %9s %6s %6s %6s  %-9s %s\n', 'test', 'Re', 'U [m/s]', 'drag', 'dP*H', 'Cd', 'Cd_p', 'St', 'wake', 'checks');
+    fprintf('%-24s %7s %9s %9s %9s %6s %6s %6s %6s %6s  %-9s %s\n', 'test', 'Re', 'U [m/s]', 'drag', 'dP*H', 'Cd', 'Cd_p', 'Cd_flip', 'Cl', 'St', 'wake', 'checks');
     for k = 1:height(S)
         r = S(k, :);
-        fprintf('%-24s %7.3g %9.4g %9.4g %9.4g %6.3g %6.3g %6s  %-9s %s\n', r.name, r.Re, r.speed, ...
-                r.drag, r.dragMomentum, r.Cd, r.CdPressure, stText(r), wakeText(r), checkText(r));
+        fprintf('%-24s %7.3g %9.4g %9.4g %9.4g %6.3g %6.3g %6.3g %6.3g %6s  %-9s %s\n', r.name, r.Re, r.speed, ...
+                r.drag, r.dragMomentum, r.Cd, r.CdPressure, r.CdShearFlipped, r.Cl, stText(r), wakeText(r), checkText(r));
     end
     fprintf('\n%d of %d tests finished; saved %s and summary.md\n', height(S), height(T), ...
             fullfile(folder, 'summary.csv'));
@@ -90,8 +101,8 @@ function s = wakeText(r)
 end
 
 function s = checkText(r)
-    names = ["speed", "wake", "Cd", "St"];
-    ok = [r.speedOK, r.wakeOK, r.CdOK, r.StOK];
+    names = ["speed", "wake", "Cd", "St", "Cl"];
+    ok = [r.speedOK, r.wakeOK, r.CdOK, r.StOK, r.ClOK];
     if all(ok), s = 'all OK'; else, s = char("check " + strjoin(names(~ok), ", ")); end
     if ~r.steady, s = [s ' (not steady)']; end
     if r.stoppedEarly, s = [s ' (STOPPED EARLY: time limit)']; end

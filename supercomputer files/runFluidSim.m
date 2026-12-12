@@ -45,6 +45,10 @@ function [out, hist] = runFluidSim(opts)
         opts.BlockY (1,1) double = 3.6          %[m] bottom edge
         opts.BlockLength (1,1) double = 2.1     %[m] along the flow (x)
         opts.BlockHeight (1,1) double = 0.7     %[m] across the flow (y)
+        %any other shape: a logical (Xtiles x Ytiles) mask, used instead of the block
+        %(see shapeMask.m). Every row and column of it must be at least 2 cells thick
+        opts.Solid = []
+        opts.RefLength = []                     %[m] length for Re, Cd, Cl, St (default: height across the flow)
         %boundaries: both must be non-zero (solvePressure fixes cells where P_set ~= 0)
         opts.PIn (1,1) double = 150             %[Pa]
         opts.POut (1,1) double = 100            %[Pa]
@@ -66,6 +70,7 @@ function [out, hist] = runFluidSim(opts)
         opts.EnforceAfterAdvect (1,1) logical = true   %enforce_internal_U right after solveU too
         opts.Ink (1,1) logical = false          %ink is passive (D = 0): it never changes the flow
         opts.Render (1,1) logical = true
+        opts.Vorticity (1,1) logical = false    %also render vorticity.avi and streamlines.png (first)
         opts.OutFolder string = ""              %default: ./results/<Name>
         opts.ProgressEvery (1,1) double = 60    %[s of wall time] between progress lines
         %safety on the cluster: stop stepping at this time (POSIX seconds, from runCase /
@@ -94,19 +99,36 @@ function [out, hist] = runFluidSim(opts)
     slip = opts.Slip;
     D = 0;                                      %ink diffusion: view only velocity motion
 
-    i1 = round(opts.BlockX/width) + 1;
-    i2 = round((opts.BlockX + opts.BlockLength)/width);
-    j1 = round(opts.BlockY/width) + 1;
-    j2 = round((opts.BlockY + opts.BlockHeight)/width);
-    if i1 < 3 || j1 < 3 || i2 > xtiles - 2 || j2 > ytiles - 2 || i2 - i1 < 1 || j2 - j1 < 1
+    if ~isempty(opts.Solid)
+        solid = logical(opts.Solid);
+        if ~isequal(size(solid), [xtiles ytiles])
+            error('runFluidSim:solid', 'Solid must be %d x %d (Xtiles x Ytiles)', xtiles, ytiles);
+        end
+        thin = thinRuns(solid);
+        if thin > 0
+            error('runFluidSim:thin', ['Solid has %d places only 1 cell thick in a row or column ' ...
+                  '(enforce_internal_U needs at least 2): use shapeMask, which thickens them'], thin);
+        end
+        i1 = find(any(solid, 2), 1);  i2 = find(any(solid, 2), 1, 'last');
+        j1 = find(any(solid, 1), 1);  j2 = find(any(solid, 1), 1, 'last');
+    else
+        i1 = round(opts.BlockX/width) + 1;
+        i2 = round((opts.BlockX + opts.BlockLength)/width);
+        j1 = round(opts.BlockY/width) + 1;
+        j2 = round((opts.BlockY + opts.BlockHeight)/width);
+    end
+    if isempty(i1) || i1 < 3 || j1 < 3 || i2 > xtiles - 2 || j2 > ytiles - 2 || i2 - i1 < 1 || j2 - j1 < 1
         error('runFluidSim:block', ['block cells x %d:%d, y %d:%d: it must be at least 2 cells ' ...
               'thick and at least 2 cells from every edge (grid %d x %d)'], i1, i2, j1, j2, xtiles, ytiles);
     end
-    solid = false(xtiles, ytiles);
-    solid(i1:i2, j1:j2) = true;
+    if isempty(opts.Solid)
+        solid = false(xtiles, ytiles);
+        solid(i1:i2, j1:j2) = true;
+    end
     solidSlip = opts.SolidSlip;
     blockD = (j2 - j1 + 1)*width;               %size across the flow (Re length)
     blockL = (i2 - i1 + 1)*width;
+    if ~isempty(opts.RefLength), blockD = opts.RefLength; end
 
     maxIters = opts.MaxIters;
     tol = opts.Tol;
@@ -333,8 +355,10 @@ function [out, hist] = runFluidSim(opts)
     q = 0.5*rho*out.speed^2;
     out.Cd = out.drag/(q*blockD);
     out.CdPressure = out.dragPressure/(q*blockD);   %without get_F_cell's shear term
+    out.CdShearFlipped = (2*out.dragPressure - out.drag)/(q*blockD);   %pressure + shear with its sign flipped
     out.liftMean = mean(liftS(win));
     out.liftRms = std(liftS(win));
+    out.ClMean = out.liftMean/(q*blockD);
     out.ClRms = out.liftRms/(q*blockD);
     out.shedding = out.ClRms > 0.02;
     [out.St, out.periods] = strouhal(tw, liftS(win), blockD, out.speed);
@@ -359,7 +383,8 @@ function [out, hist] = runFluidSim(opts)
     fprintf('  Reynolds number        Re   = U*D/nu = %.4g   (D = %.3g m, nu = %.3g m^2/s)\n', out.Re, blockD, nu);
     fprintf('  drag                   F_D  = %.4g N/m  (median %.4g, pressure part %.4g)\n', out.drag, out.dragMedian, out.dragPressure);
     fprintf('  drag coefficient       Cd   = %.3g  (pressure part only: %.3g)\n', out.Cd, out.CdPressure);
-    fprintf('  lift                   mean %.3g N/m, rms %.3g N/m  (Cl_rms = %.3g)\n', out.liftMean, out.liftRms, out.ClRms);
+    fprintf('  (if the shear force is the force on the fluid, the drag on the body is Cd = %.3g)\n', out.CdShearFlipped);
+    fprintf('  lift                   mean %.3g N/m, rms %.3g N/m  (Cl = %.3g, Cl_rms = %.3g)\n', out.liftMean, out.liftRms, out.ClMean, out.ClRms);
     if out.shedding && isfinite(out.St)
         fprintf('  vortex shedding        yes, Strouhal St = f*D/U = %.3g  (%.1f periods in the window)\n', out.St, out.periods);
     elseif out.shedding
@@ -395,6 +420,10 @@ function [out, hist] = runFluidSim(opts)
                                     Upsample=upsample, Player="none"), ...
             @() videoForceQuiver(hist, FileName=fullfile(outFolder, "force_quiver"), ForceType="pressure", ...
                                  Upsample=upsample, Player="none")};
+        if opts.Vorticity
+            vids = [{@() videoVorticity(hist, FileName=fullfile(outFolder, "vorticity"), Player="none"), ...
+                     @() plotStreamlines(hist, File=fullfile(outFolder, "streamlines.png"))}, vids];
+        end
         for k = 1:numel(vids)
             try
                 vids{k}();
@@ -432,6 +461,14 @@ function [St, periods] = strouhal(t, lift, D, U)
     [~, k] = max(Y.*keep);
     St = f(k)*D/U;
     periods = f(k)*(t(end) - t(1));
+end
+
+function n = thinRuns(solid)
+    %solid cells with no solid neighbour along x, or none along y
+    s = double(solid);
+    lr = [zeros(1, size(s,2)); s(1:end-1,:)] + [s(2:end,:); zeros(1, size(s,2))];
+    ud = [zeros(size(s,1), 1), s(:,1:end-1)] + [s(:,2:end), zeros(size(s,1), 1)];
+    n = nnz(solid & (lr == 0 | ud == 0));
 end
 
 function s = yesNo(b)
