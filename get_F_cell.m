@@ -14,8 +14,7 @@ function [F_pressure, F_shear]=get_F_cell(P, U, width, solid, mu)
     %shear forces
     U_truncate=U(1:end-1, 1:end-1, :);
     F_shear=zeros([size(P), 2]);
-    F_shear(:,:,1)=(U_truncate(:,:,1).*solid)*2*mu;
-    F_shear(:,:,2)=(U_truncate(:,:,2).*solid)*2*mu;
-
+    F_shear(:,:,1)=-(U_truncate(:,:,1).*solid)*2*mu;
+    F_shear(:,:,2)=-(U_truncate(:,:,2).*solid)*2*mu;
 
 end
